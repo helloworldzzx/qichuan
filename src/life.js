@@ -1,16 +1,30 @@
 import * as T from 'three'
-import { hash, clamp, mix, idx, rand, bounds, smooth } from './world.js'
+import { hash, clamp, mix, idx, rand, bounds, smooth, SIZE } from './world.js'
 import { Brush,TAU } from './mesh.js'
 import { archHeight,skiff,paddle } from './buildings.js'
 import { SEA } from './land.js'
-import { itinerary,transferPath,afloat,outings,advance } from './paths.js'
+import { itinerary,transferPath,afloat,outings,advance,errands } from './paths.js'
 import { player } from './players.js'
 import { Flock } from './sheep.js'
 import {skiffPose,carp,shoals,fishPose,ferrySeat} from './waterLife.js'
 import { celebrated } from './lunisolar.js'
-const { PI,sin,cos,atan2,floor }=Math
 import {yardPoint} from './footways.js'
 import {colors,outfit} from './folk.js'
+const { PI,sin,cos,atan2,floor }=Math
+
+// Reindex replaces the resource grid. Compare against the last rendered
+// revision, even if multiple forest updates happened between two frames.
+function forestFootprint(before,after){
+  const nearby=new Uint8Array(SIZE*SIZE)
+  for(let i=0;i<after.length;i++){
+    if(before[i]===after[i])continue
+    const x=i%SIZE,z=floor(i/SIZE)
+    // Include diagonal clearance, offset lanes and smoothed meadow steps.
+    for(let v=Math.max(0,z-1);v<=Math.min(SIZE-1,z+1);v++)
+      for(let u=Math.max(0,x-1);u<=Math.min(SIZE-1,x+1);u++)nearby[idx(u,v)]=1
+  }
+  return p=>nearby[idx(floor(p.x),floor(p.z))]
+}
 function sail(m,red){
   const c=red?0xbb5631:0xfce7ac
   m.post(0,.13,0,.021,1.32,0x653b24,6,.012)
@@ -157,14 +171,18 @@ export class Life {
     const newMap=this.town!==town
     if(newMap){this.town=town;this.actors.clear()}
     const show=celebrated(town)
-    const changed=this.rev!==town.rev||newMap||this.show!==show||this.season!==town.now.season||this.month!==town.now.month
-    if(this.rev!==town.rev||newMap){
+    const layout=newMap||this.rev<town.buildingRev
+    const nearTree=!layout&&this.rev!==town.rev&&forestFootprint(this.routeResources,town.resources)
+    this.routeResources=town.resources
+    const newMonth=this.month!==town.now.month
+    const showChanged=this.show!==show&&town.groups.theater?.length
+    if(layout){
       this.fish=shoals(town,SEA)
       for(const school of this.carp)if(school.instanceMatrix.count<this.fish.length/3){
         school.instanceMatrix=new T.InstancedBufferAttribute(new Float32Array(Math.ceil(this.fish.length/3)*16),16).setUsage(T.DynamicDrawUsage)
       }
     }
-    this.month=town.now.month;this.show=show;this.season=town.now.season
+    this.month=town.now.month;this.show=show
     for(const mesh of this.batches){
       const size=2*town.s.people.length
       if(mesh.instanceMatrix.count<size)mesh.instanceMatrix=new T.InstancedBufferAttribute(new Float32Array(size*16),16).setUsage(T.DynamicDrawUsage)
@@ -181,8 +199,15 @@ export class Life {
       const remaining=p.task==='搬料'?town.get(p.job)?.haul:0
       const nextTrip=a&&remaining>0&&remaining<a.remaining&&a.path[Math.floor(a.step)]?.arrived
       const plan=plans.get(p.id)?.key
-      if(changed||nextTrip||!a||a.plan!==plan||p.task!==a.task||p.target!==a.target||p.job!==a.job||p.home!==a.home) {
-        const path=itinerary(town,p,plans,p.task==='清地'?a:null)
+      // Seats rotate monthly, but only household shoppers may need a new depot.
+      const stops=newMonth?errands(town,p):null
+      const changedStops=stops&&a&&(stops.length!==a.stops.length||stops.some((b,i)=>b!==a.stops[i]))
+      const scale=p.age<16?.74:1
+      if(layout||nextTrip||!a||a.plan!==plan||p.task!==a.task||p.target!==a.target||p.job!==a.job||p.home!==a.home||
+        changedStops||showChanged&&!plan&&p.id%3===0||
+        nearTree&&(a.path.some(nearTree)||a.via.some(nearTree))) {
+        const visits=stops??errands(town,p)
+        const path=itinerary(town,p,plans,p.task==='清地'?a:null,visits)
         const sameJob=!nextTrip&&a?.job===p.job&&a.task===p.task
         let current=['搬料','施工','清地'].includes(p.task)?0:hash(p.id,2,69)*path.length
         if(a&&a.x&&path.length&&p.task!=='清地'&&(!['搬料','施工'].includes(p.task)||sameJob)) {
@@ -207,8 +232,8 @@ export class Life {
         // path must never turn into a long straight walk across the river.
         const via=moving?transferPath(town,a,dest):[]
         const transfer=via.length>0
-        this.actors.set(p.id,{x:a?.x,z:a?.z,via,transfer,plan,remaining,id:p.id,task:p.task,target:p.target,job:p.job,home:p.home,path,step:current,speed:.574+hash(8,p.id,71)*.414,scale:p.age<16?.74:1})
-      }
+        this.actors.set(p.id,{x:a?.x,z:a?.z,via,transfer,plan,stops:visits,remaining,id:p.id,task:p.task,target:p.target,job:p.job,home:p.home,path,step:current,speed:.574+hash(8,p.id,71)*.414,scale})
+      }else a.scale=scale
     }
     for(const id of this.actors.keys())if(!ids.has(id))this.actors.delete(id)
   }

@@ -103,11 +103,59 @@ function shortcuts(town,path) {
 }
 function route(town,first,last,ferry=false,indoors=false,site=null) {
   if(!first||!last||ferry&&town.world.desert)return []
+  // Housemates share many legs. Keep only the unmodified A* result on
+  // this revision's graph, never the actor's lanes, cargo or work stops.
+  const graph=passages(town)
+  if(site)return search(town,graph,first,last,ferry,indoors,site)
+  const routes=graph.routes??=new Map()
+  const key=first.i+':'+last.i+':'+Number(ferry)+Number(indoors)
+  let leg=routes.get(key)
+  if(!leg){
+    leg=search(town,graph,first,last,ferry,indoors,site)
+    if(routes.size>=1024)routes.clear()
+    routes.set(key,leg)
+  }
+  return leg.map(p=>({...p}))
+}
+function gridSteps(town,n,last,origin,target,ferry,indoors,site){
+  const steps=[]
+  for(const [dx,dz] of directions) {
+    const x=n.x+dx,z=n.z+dz
+    if(!inside(x,z))continue
+    const i=idx(x,z),t=town.byCell[i]
+    const land=town.world.land[i].ground,water=land==='water'
+    const interior=t&&!water&&(t===site||indoors&&(t===origin||t===target))
+    if(t?!interior&&(t.left||!BOOK[t.type].path):land!=='grass'&&!(water&&ferry))continue
+    if((town.resources[i]==='stone'&&i!==last.i)||!town.canStep(i,n.i))continue
+    const diagonal=dx&&dz
+    if(diagonal){
+      // Both orthogonal neighbours must be open. Never cut the bank, the
+      // side of a bridge, a wall corner or the edge of a boulder.
+      if(!openStep(town,n.i,site)||!openStep(town,n.i+dx,site)||
+        !openStep(town,n.i+dz*SIZE,site)||i!==last.i&&!openStep(town,i,site))continue
+      if(i===last.i&&!openStep(town,i,site)&&!(town.resources[i]&&land==='grass'&&(!t||t===site)))continue
+    }
+    const price=water&&!t?13:i===last.i&&town.resources[i]?1.82:
+      t&&t===site?(town.resources[i]?5.8:2.8):t?1:town.resources[i]?6:1.82
+    steps.push({x,z,i,distance:price*(diagonal?Math.SQRT2:1)})
+  }
+  return steps
+}
+const publicCell=b=>!b||!b.left&&BOOK[b.type].path
+function search(town,graph,first,last,ferry,indoors,site) {
+  const {edges}=graph
   const origin=town.byCell[first.i],target=town.byCell[last.i]
+  // Only ordinary overland searches share edges. A work site, indoor
+  // endpoint or resource destination can grant special access to a tile.
+  const ordinary=!site&&!ferry&&!town.resources[last.i]&&
+    (!indoors||publicCell(origin)&&publicCell(target))
+  const neighbors=ordinary&&(graph.neighbors??=new Array(BASE))
   const queue=[{...first,score:0,g:0}]
-  const {edges}=passages(town),size=edges.size?BASE+(SIZE+1)**2:BASE
-  const cost=new Float32Array(size).fill(Infinity)
-  const parent=new Int32Array(size).fill(-1)
+  const size=edges.size?BASE+(SIZE+1)**2:BASE
+  const cost=graph.cost??=new Float32Array(size)
+  const parent=graph.parent??=new Int32Array(size)
+  cost.fill(Infinity)
+  parent[first.i]=-1
   cost[first.i]=0
   while(queue.length) {
     const n=pop(queue)
@@ -131,25 +179,13 @@ function route(town,first,last,ferry=false,indoors=false,site=null) {
       enqueue(queue,{x,z,i,g,score:g+estimate(x,z,last)})
     }
     if(n.i>=BASE)continue
-    for(const [dx,dz] of directions) {
-      const x=n.x+dx,z=n.z+dz
-      if(!inside(x,z))continue
-      const i=idx(x,z),t=town.byCell[i]
-      const land=town.world.land[i].ground,water=land==='water'
-      const interior=t&&!water&&(t===site||indoors&&(t===origin||t===target))
-      if(t?!interior&&(t.left||!BOOK[t.type].path):land!=='grass'&&!(water&&ferry))continue
-      if((town.resources[i]==='stone'&&i!==last.i)||!town.canStep(i,n.i))continue
-      const diagonal=dx&&dz
-      if(diagonal){
-        // Both orthogonal neighbours must be open. Never cut the bank, the
-        // side of a bridge, a wall corner or the edge of a boulder.
-        if(!openStep(town,n.i,site)||!openStep(town,n.i+dx,site)||
-          !openStep(town,n.i+dz*SIZE,site)||i!==last.i&&!openStep(town,i,site))continue
-        if(i===last.i&&!openStep(town,i,site)&&!(town.resources[i]&&land==='grass'&&(!t||t===site)))continue
-      }
-      const price=water&&!t?13:i===last.i&&town.resources[i]?1.82:
-        t&&t===site?(town.resources[i]?5.8:2.8):t?1:town.resources[i]?6:1.82
-      const g=n.g+price*(diagonal?Math.SQRT2:1)
+    let steps=neighbors&&neighbors[n.i]
+    if(!steps){
+      steps=gridSteps(town,n,last,origin,target,ferry,indoors,site)
+      if(neighbors)neighbors[n.i]=steps
+    }
+    for(const {x,z,i,distance} of steps){
+      const g=n.g+distance
       if(g>=cost[i]-.0001)continue
       parent[i]=n.i;cost[i]=g
       enqueue(queue,{x,z,i,g,score:g+estimate(x,z,last)})
@@ -403,8 +439,16 @@ function visit(town,home,{b,activity,seat}){
   for(let i=0;i<duration;i++)path.push({...spot,face,height,activity,seat,venue:b.id})
   return [...path,...back]
 }
-export function itinerary(town,who,plans=outings(town),position){
-  return roadLanes(town,schedule(town,who,plans,position),who.id)
+export function errands(town,who){
+  const home=town.get(who.home)||town.hall
+  if(town.info(home)?.residents?.find(p=>p.age>=16&&p.task!=='清地'&&p.task!=='施工'&&p.task!=='搬料')!==who)return []
+  const stops=[town.depots('food',home).find(b=>b.items.food>0)]
+  if(town.now.season===3)stops.push(town.depots('fuel',home).find(b=>b.items.fuel>0))
+  if(home.pantry?.tea)stops.push(home.pantry.supplier==='市集'?town.groups.market?.[0]:town.depots('tea',home)[0])
+  return stops.filter(Boolean)
+}
+export function itinerary(town,who,plans=outings(town),position,stops=errands(town,who)){
+  return roadLanes(town,schedule(town,who,plans,position,stops),who.id)
 }
 // Timed pauses (work, seats, pickup) use repeated positions. Walking
 // instead consumes the actual distance, including diagonal steps.
@@ -424,7 +468,7 @@ export function advance(path,step,amount,once){
   }
   return step
 }
-function schedule(town,who,plans,position){
+function schedule(town,who,plans,position,stops){
   if(town.s.founding&&town.region){
     // Give the pioneers room around their temporary camp while choosing a site.
     const angle=who.id*2.4,r=.36+.39*(who.id%3)
@@ -448,14 +492,9 @@ function schedule(town,who,plans,position){
       return [...route,...crowd,...route.reverse()]
     }
   }
-  if(town.info(home)?.residents?.find(p=>p.age>=16&&p.task!=='清地'&&p.task!=='施工'&&p.task!=='搬料')===who){
-    const stops=[town.depots('food',home).find(b=>b.items.food>0)]
-    if(town.now.season===3)stops.push(town.depots('fuel',home).find(b=>b.items.fuel>0))
-    if(home.pantry?.tea)stops.push(home.pantry.supplier==='市集'?town.groups.market?.[0]:town.depots('tea',home)[0])
-    for(const stop of stops){
-      const route=walk(town,home,stop)
-      if(route.length)path.push(...route,...route.slice().reverse().map(p=>({...p,load:true})))
-    }
+  for(const stop of stops){
+    const route=walk(town,home,stop)
+    if(route.length)path.push(...route,...route.slice().reverse().map(p=>({...p,load:true})))
   }
   return path
 }
