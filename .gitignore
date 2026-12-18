@@ -1,0 +1,13 @@
+node_modules/
+问题*.txt
+qa/*
+!qa/mobile-check/
+qa/mobile-check/*
+!qa/mobile-check/smoke.mjs
+发布包/
+手机部署/
+*.exe
+栖川志.html
+*aigei*
+建模说明.jpg
+.env*

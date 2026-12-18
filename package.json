@@ -1,0 +1,30 @@
+{
+  "name": "qichuan",
+  "version": "2.1.2",
+  "private": true,
+  "description": "栖川志 · 山水聚落经营",
+  "type": "module",
+  "scripts": {
+    "icons": "node tools/make-icon.mjs && node tools/make-wizard.mjs",
+    "desktop": "node tools/desktop.mjs",
+    "setup": "node tools/setup.mjs",
+    "check:setup": "node tools/setup.mjs --verify",
+    "build": "node tools/build.mjs",
+    "mobile": "node tools/build.mjs --mobile",
+    "check:mobile": "npm run mobile && node qa/mobile-check/smoke.mjs --mobile",
+    "test": "node --test tests/*.test.mjs",
+    "balance": "node tools/balance.mjs",
+    "check": "node tools/check.mjs",
+    "check:dlc": "node tools/check-dlc.mjs",
+    "check:issue11": "node tools/check-issue11.mjs",
+    "check:issue12": "node tools/check-issue12.mjs",
+    "check:issue13": "node tools/check-issue13.mjs"
+  },
+  "dependencies": {
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.56.1"
+  }
+}
